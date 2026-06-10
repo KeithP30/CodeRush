@@ -1,5 +1,6 @@
 // ============================================================
 // CodeRush - Main Application Logic
+// v2 — Endless & Time Attack modes
 // ============================================================
 
 const API = {
@@ -15,22 +16,36 @@ const API = {
 // ============================================================
 const state = {
     user:           null,
-    currentSnippet: null,
     selectedLang:   'html',
-    selectedMode:   'normal',
-    // Game state
-    startTime:      null,
-    timerInterval:  null,
-    timeLeft:       60,
-    wpm:            0,
-    accuracy:       100,
-    errors:         0,
-    score:          0,
-    streak:         0,
-    totalTyped:     0,
-    correctTyped:   0,
-    gameActive:     false,
-    // Settings
+    selectedMode:   'time_attack',   // 'time_attack' | 'endless'
+
+    // Game runtime
+    currentSnippet:  null,
+    gameActive:      false,
+    startTime:       null,
+    timerInterval:   null,
+
+    // Time Attack
+    TIME_ATTACK_SECS: 60,
+    timeLeft:         60,
+
+    // Stats (current session)
+    wpm:          0,
+    accuracy:     100,
+    errors:       0,       // error aktif saat ini (bisa turun saat backspace)
+    totalErrors:  0,       // total typo kumulatif (tidak pernah berkurang)
+    score:        0,
+    streak:       0,        // current streak (resets on error)
+    bestStreak:   0,
+    totalTyped:   0,
+    correctTyped: 0,
+
+    // Endless mode — multi-snippet
+    endlessSnippetsDone: 0,   // snippets completed this session
+    endlessBonusScore:   0,   // score carried over from previous snippets
+    endlessLives:        5,   // nyawa saat ini
+    ENDLESS_MAX_LIVES:   5,   // maksimal nyawa
+
     settings: {
         sfx:         true,
         music:       false,
@@ -40,7 +55,7 @@ const state = {
 };
 
 // ============================================================
-// Programmer jokes / error messages for Game Over
+// Programmer jokes for Game Over screen
 // ============================================================
 const JOKES = [
     'Unexpected \'{\' on line 32.',
@@ -49,10 +64,15 @@ const JOKES = [
     'Segmentation fault (core dumped).',
     'TypeError: fingers is not a function.',
     '// TODO: practice more',
-    'git commit -m "fix typos"',
+    'git commit -m "fix typos again"',
     'undefined is not a keyboard shortcut.',
     'while (true) { practice(); }',
     'Stack overflow... of mistakes.',
+    'IndexError: your patience is out of range.',
+    'Cannot read property \'speed\' of undefined.',
+    'warning: deprecated typing technique detected.',
+    '// This is fine. 🔥',
+    'git blame — it\'s all your fault.',
 ];
 
 // ============================================================
@@ -65,7 +85,7 @@ function showPage(pageId) {
 }
 
 // ============================================================
-// Toast notifications
+// Toast
 // ============================================================
 function showToast(msg, type = '') {
     const t = document.getElementById('toast');
@@ -76,13 +96,13 @@ function showToast(msg, type = '') {
 }
 
 // ============================================================
-// API helpers
+// API Helpers
 // ============================================================
 async function apiPost(url, body) {
     const res = await fetch(url, {
-        method: 'POST',
+        method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body:    JSON.stringify(body),
     });
     return res.json();
 }
@@ -137,7 +157,7 @@ async function doRegister() {
     const confirm  = document.getElementById('reg-confirm').value;
 
     if (!username || !email || !password) return showToast('Isi semua field!', 'error');
-    if (password !== confirm) return showToast('Password tidak cocok!', 'error');
+    if (password !== confirm)              return showToast('Password tidak cocok!', 'error');
 
     const btn = document.getElementById('btn-register');
     btn.disabled = true; btn.textContent = 'LOADING...';
@@ -168,15 +188,11 @@ function showMenu() {
 }
 
 // ============================================================
-// Language Selection
+// Language / Mode Selection Page
 // ============================================================
 function showLanguagePage() {
-    // Reset selections
-    document.querySelectorAll('.lang-btn').forEach(b => b.classList.remove('selected'));
-    document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('selected'));
-    // Default selections
     selectLang('html');
-    selectMode('normal');
+    selectMode('time_attack');
     showPage('language');
 }
 
@@ -192,24 +208,40 @@ function selectMode(mode) {
     document.querySelectorAll('.mode-btn').forEach(b => {
         b.classList.toggle('selected', b.dataset.mode === mode);
     });
+    // Show/hide mode description
+    const desc = document.getElementById('mode-desc');
+    if (desc) {
+        desc.textContent = mode === 'time_attack'
+            ? '⏱ Ketik sebanyak mungkin dalam 60 detik. Skor berdasarkan WPM + Akurasi.'
+            : '∞ Selesaikan snippet satu per satu tanpa batas waktu. Skor terakumulasi!';
+    }
 }
 
 // ============================================================
-// GAME ENGINE
+// GAME — Entry Point
 // ============================================================
 async function startGame() {
-    // Fetch snippet from backend
+    // Reset endless accumulators on fresh start
+    state.endlessSnippetsDone = 0;
+    state.endlessBonusScore   = 0;
+    state.endlessLives        = state.ENDLESS_MAX_LIVES;
+    state.bestStreak          = 0;
+
     showPage('game');
+    updateModeLabel();
+    await loadAndInitSnippet();
+}
+
+// Load a new snippet and initialise the game round
+async function loadAndInitSnippet() {
     const display = document.getElementById('code-display');
     display.innerHTML = '<div class="spinner"></div>';
 
+    clearInterval(state.timerInterval);
+    state.gameActive = false;
+
     try {
-        const data = await apiGet(API.snippets, {
-            language: state.selectedLang,
-            difficulty: state.selectedMode === 'easy'   ? 'easy'
-                      : state.selectedMode === 'hard'   ? 'hard'
-                      : null,
-        });
+        const data = await apiGet(API.snippets, { language: state.selectedLang });
 
         if (!data.success) {
             showToast('Gagal memuat snippet: ' + data.message, 'error');
@@ -218,104 +250,156 @@ async function startGame() {
         }
 
         state.currentSnippet = data.snippet;
-        initGame(data.snippet.code_content);
+        initRound(data.snippet.code_content);
     } catch (e) {
         showToast('Koneksi gagal. Pastikan server PHP berjalan.', 'error');
         showPage('language');
     }
 }
 
-function initGame(codeText) {
-    // Reset state
+// ============================================================
+// Initialise a single round (one snippet)
+// ============================================================
+function initRound(codeText) {
+    // Per-round stats reset
     state.startTime    = null;
     state.wpm          = 0;
     state.accuracy     = 100;
     state.errors       = 0;
+    state.totalErrors  = 0;
     state.score        = 0;
     state.streak       = 0;
     state.totalTyped   = 0;
     state.correctTyped = 0;
     state.gameActive   = true;
 
-    clearInterval(state.timerInterval);
+    // Render code with character spans
+    renderCodeDisplay(codeText);
 
-    // Build character spans
-    const display = document.getElementById('code-display');
-    display.innerHTML = '';
-    [...codeText].forEach((ch, i) => {
-        const span = document.createElement('span');
-        span.className = i === 0 ? 'char-cursor char-pending' : 'char-pending';
-        span.dataset.idx = i;
-        // Show whitespace visually
-        span.textContent = ch;
-        display.appendChild(span);
-    });
+    // Setup timer
+    const isTA = state.selectedMode === 'time_attack';
+    const timerBox = document.querySelector('.timer-circle');
 
-    // Timer setup
-    const isTimeAttack = state.selectedMode === 'time_attack';
-    state.timeLeft = 60;
-    updateHUD();
-
-    const timerEl  = document.getElementById('hud-timer');
-    const timerBox = timerEl.closest('.timer-circle');
-    if (isTimeAttack) {
-        timerEl.textContent = state.timeLeft;
+    if (isTA) {
+        // Only reset timer on first snippet or fresh start
+        if (state.endlessSnippetsDone === 0) {
+            state.timeLeft = state.TIME_ATTACK_SECS;
+        }
         timerBox.style.display = 'flex';
+        timerBox.className = 'timer-circle';
+        document.getElementById('hud-timer').textContent = state.timeLeft;
+
         state.timerInterval = setInterval(() => {
             state.timeLeft--;
-            timerEl.textContent = state.timeLeft;
-            if (state.timeLeft <= 10) timerBox.className = 'timer-circle danger';
-            else if (state.timeLeft <= 20) timerBox.className = 'timer-circle warning';
-            if (state.timeLeft <= 0) endGame();
+            document.getElementById('hud-timer').textContent = state.timeLeft;
+
+            if      (state.timeLeft <= 5)  timerBox.className = 'timer-circle danger';
+            else if (state.timeLeft <= 15) timerBox.className = 'timer-circle warning';
+
+            if (state.timeLeft <= 0) endGame('time_up');
         }, 1000);
     } else {
+        // Endless: no timer shown
         timerBox.style.display = 'none';
     }
 
-    // Focus input
+    // Show snippets-done counter in Endless mode
+    updateEndlessCounter();
+    updateLivesDisplay();
+    updateHUD();
+
+    // Clear and focus input
     const input = document.getElementById('typing-input');
-    input.value = '';
-    input.focus();
+    input.value    = '';
     input.disabled = false;
+    input.focus();
 
     document.getElementById('streak-badge').classList.remove('visible');
 }
 
-// Track current character position
-let cursorPos = 0;
+// ============================================================
+// Render code display as character spans
+// ============================================================
+function renderCodeDisplay(codeText) {
+    const display = document.getElementById('code-display');
+    display.innerHTML = '';
+    [...codeText].forEach((ch, i) => {
+        const span = document.createElement('span');
+        span.dataset.idx = i;
+        span.className   = i === 0 ? 'char-cursor char-pending' : 'char-pending';
+        span.textContent = ch;
+        display.appendChild(span);
+    });
+}
 
+// ============================================================
+// Typing handler
+// ============================================================
 document.addEventListener('DOMContentLoaded', () => {
     const input = document.getElementById('typing-input');
     if (!input) return;
 
     input.addEventListener('input', handleTyping);
-    input.addEventListener('keydown', (e) => {
-        // Prevent backspace for simplicity (like real typing tests)
-        if (e.key === 'Backspace') e.preventDefault();
+
+    // Tab key — konversi ke spasi sesuai indentasi snippet
+    input.addEventListener('keydown', e => {
+        if (e.key === 'Tab') {
+            e.preventDefault();
+            if (!state.gameActive || !state.currentSnippet) return;
+
+            const code    = state.currentSnippet.code_content;
+            const pos     = input.value.length; // posisi cursor saat ini
+
+            // Hitung berapa spasi yang dibutuhkan di posisi ini
+            const spaces  = countExpectedSpaces(code, pos);
+            if (spaces > 0) {
+                input.value += ' '.repeat(spaces);
+                // Trigger input event secara manual agar handleTyping jalan
+                input.dispatchEvent(new Event('input'));
+            }
+        }
     });
+
+    // Enter key on login
+    document.getElementById('login-password')
+        ?.addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+
+    loadSettings();
+    checkSession();
 });
 
-function handleTyping(e) {
+// Hitung berapa spasi yang expected di posisi 'pos' dalam code
+function countExpectedSpaces(code, pos) {
+    // Kalau karakter berikutnya bukan spasi, tidak perlu tab
+    if (code[pos] !== ' ') return 0;
+
+    // Hitung berapa spasi berturut-turut dari posisi ini
+    let count = 0;
+    while (pos + count < code.length && code[pos + count] === ' ') {
+        count++;
+    }
+    // Batasi maksimal 8 spasi per tab (1 indent level)
+    // Kalau lebih dari 8, ambil kelipatan 4 terdekat
+    if (count <= 2) return count;
+    if (count <= 4) return 4;
+    return Math.min(count, 8);
+}
+
+function handleTyping() {
     if (!state.gameActive || !state.currentSnippet) return;
 
     const input = document.getElementById('typing-input');
     const typed = input.value;
+    const code  = state.currentSnippet.code_content;
 
+    // Start timer on first keystroke
     if (!state.startTime) state.startTime = Date.now();
 
-    const code = state.currentSnippet.code_content;
+    // --- Update character spans ---
     const spans = document.querySelectorAll('#code-display span');
-
-    // Sync each character
-    let cursor = typed.length;
     spans.forEach((span, i) => {
-        span.className = '';
         if (i < typed.length) {
-            if (typed[i] === code[i]) {
-                span.className = 'char-correct';
-            } else {
-                span.className = 'char-error';
-            }
+            span.className = typed[i] === code[i] ? 'char-correct' : 'char-error';
         } else if (i === typed.length) {
             span.className = 'char-cursor char-pending';
         } else {
@@ -323,126 +407,265 @@ function handleTyping(e) {
         }
     });
 
-    // Count stats
-    let correct = 0, errors = 0;
-    for (let i = 0; i < typed.length; i++) {
-        if (i < code.length) {
-            typed[i] === code[i] ? correct++ : errors++;
-        }
+    // Scroll cursor into view
+    const cursorSpan = document.querySelector('#code-display .char-cursor');
+    if (cursorSpan) cursorSpan.scrollIntoView({ block: 'nearest' });
+
+    // --- Hitung correct & errors di posisi saat ini ---
+    let correctNow = 0, errorsNow = 0;
+    for (let i = 0; i < typed.length && i < code.length; i++) {
+        typed[i] === code[i] ? correctNow++ : errorsNow++;
     }
 
-    state.totalTyped   = typed.length;
-    state.correctTyped = correct;
-    state.errors       = errors;
+    // --- Lacak error kumulatif: tidak berkurang meski backspace ---
+    // Setiap karakter salah yang pernah diketik tercatat permanen
+    if (errorsNow > state.errors) {
+        // Ada typo baru — tambah ke total kumulatif
+        state.totalErrors += (errorsNow - state.errors);
+    }
+    state.errors = errorsNow; // error saat ini (bisa turun saat backspace)
 
-    // Calculate WPM & accuracy
-    const elapsed = (Date.now() - state.startTime) / 60000;
-    state.wpm      = elapsed > 0 ? Math.round(correct / 5 / elapsed) : 0;
-    state.accuracy = typed.length > 0 ? Math.round((correct / typed.length) * 100) : 100;
-    state.score    = Math.round(state.wpm * (state.accuracy / 100) * 10);
+    state.totalTyped   = typed.length;
+    state.correctTyped = correctNow;
+
+    // --- WPM berdasarkan karakter benar saat ini ---
+    const elapsed  = (Date.now() - state.startTime) / 60000;
+    state.wpm      = elapsed > 0 ? Math.round(correctNow / 5 / elapsed) : 0;
+
+    // --- Accuracy dihitung dari total karakter yang pernah diketik (termasuk typo kumulatif) ---
+    // totalCharsAttempted = correctNow + totalErrors (typo kumulatif yang belum dikoreksi + yang sudah)
+    const totalAttempted = correctNow + state.totalErrors;
+    state.accuracy = totalAttempted > 0
+        ? Math.round((correctNow / totalAttempted) * 100)
+        : 100;
+
+    state.score = calcScore(state.wpm, state.accuracy, state.streak);
 
     updateHUD();
 
-    // Screen shake on error
-    if (errors > 0 && state.settings.screenShake) {
-        input.classList.remove('shake');
-        void input.offsetWidth;
-        input.classList.add('shake');
-    }
-
-    // Streak logic: every 10 correct chars
-    const newStreak = Math.floor(correct / 10);
-    if (newStreak > state.streak) {
-        state.streak = newStreak;
-        const badge = document.getElementById('streak-badge');
-        badge.textContent = '🔥 Streak ' + state.streak;
-        badge.classList.add('visible');
-        if (state.settings.sfx) playBeep(600, 0.1);
-    }
-
-    // Check completion
-    if (typed.length >= code.length) {
-        // Check if last char correct
-        if (typed[code.length - 1] === code[code.length - 1]) {
-            endGame();
+    // --- Streak: reset jika ada typo baru, naik setiap 10 char benar berturut-turut ---
+    if (errorsNow > 0 && errorsNow >= state.errors) {
+        // Ada error aktif — reset streak
+        if (state.streak > 0) {
+            state.streak = 0;
+            document.getElementById('streak-badge').classList.remove('visible');
+        }
+        if (state.settings.screenShake) triggerShake(input);
+    } else if (errorsNow === 0) {
+        // Semua karakter yang diketik benar saat ini
+        const newStreak = Math.floor(correctNow / 10);
+        if (newStreak > state.streak) {
+            state.streak = newStreak;
+            if (newStreak > state.bestStreak) state.bestStreak = newStreak;
+            showStreakBadge(newStreak);
+            if (state.settings.sfx) playBeep(660, 0.08);
         }
     }
+
+    // --- Completion check: semua karakter diketik dan semuanya benar ---
+    if (typed.length >= code.length && errorsNow === 0) {
+        onSnippetComplete();
+    }
 }
 
-function updateHUD() {
-    document.getElementById('hud-score').textContent  = state.score;
-    document.getElementById('hud-wpm').textContent    = state.wpm;
-    document.getElementById('hud-acc').textContent    = state.accuracy + '%';
-    document.getElementById('hud-errors').textContent = state.errors;
-    document.getElementById('hud-timer').textContent  = state.timeLeft;
-}
+// ============================================================
+// Snippet complete
+// ============================================================
+function onSnippetComplete() {
+    if (state.settings.sfx) playBeep(880, 0.15);
 
-function endGame() {
-    clearInterval(state.timerInterval);
     state.gameActive = false;
+    state.endlessSnippetsDone++;
+    state.endlessBonusScore += state.score;
+
     const input = document.getElementById('typing-input');
     input.disabled = true;
 
-    // Duration
-    const duration = state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : 0;
-
-    // Show game over
-    showGameOver(duration);
+    if (state.selectedMode === 'endless') {
+        // Cek apakah ada typo di snippet ini — kurangi nyawa jika ada
+        if (state.totalErrors > 0) {
+            state.endlessLives--;
+            updateLivesDisplay();
+            if (state.endlessLives <= 0) {
+                // Nyawa habis — game over
+                showToast(`💀 Nyawa habis! Snippet ${state.endlessSnippetsDone} selesai.`, 'error');
+                setTimeout(() => endGame('no_lives'), 1000);
+                return;
+            } else {
+                showToast(`❤️ -1 nyawa! Sisa ${state.endlessLives}. Snippet ${state.endlessSnippetsDone} selesai. +${state.score} pts`, 'error');
+            }
+        } else {
+            showToast(`✅ Perfect! Snippet ${state.endlessSnippetsDone} selesai! +${state.score} pts`, 'success');
+        }
+        setTimeout(() => loadAndInitSnippet(), 1200);
+    } else {
+        // Time attack — lanjut snippet berikutnya selama timer masih jalan
+        showToast(`✅ +${state.score} pts! Snippet berikutnya...`, 'success');
+        setTimeout(() => {
+            if (state.timeLeft > 0) loadAndInitSnippet();
+        }, 800);
+    }
 }
 
-async function showGameOver(duration) {
-    document.getElementById('go-score').textContent    = state.score;
-    document.getElementById('go-wpm').textContent      = state.wpm;
-    document.getElementById('go-accuracy').textContent = state.accuracy + '%';
-    document.getElementById('go-errors').textContent   = state.errors;
-    document.getElementById('go-streak').textContent   = state.streak;
-    document.getElementById('go-joke').textContent     =
+// ============================================================
+// End Game (called by timer reaching 0, or quit)
+// ============================================================
+function endGame(reason = 'quit') {
+    clearInterval(state.timerInterval);
+    state.gameActive = false;
+
+    const input = document.getElementById('typing-input');
+    input.disabled = true;
+
+    const duration = state.startTime
+        ? Math.round((Date.now() - state.startTime) / 1000)
+        : 0;
+
+    const finalScore = state.endlessBonusScore + state.score;
+    showGameOver(finalScore, duration);
+}
+
+// ============================================================
+// Score formula
+// ============================================================
+function calcScore(wpm, accuracy, streak) {
+    const base      = wpm * (accuracy / 100) * 10;
+    const streakMul = 1 + (streak * 0.05); // +5% per streak level
+    return Math.round(base * streakMul);
+}
+
+// ============================================================
+// Game Over screen
+// ============================================================
+async function showGameOver(finalScore, duration) {
+    document.getElementById('go-score').textContent      = finalScore;
+    document.getElementById('go-wpm').textContent        = state.wpm;
+    document.getElementById('go-accuracy').textContent   = state.accuracy + '%';
+    document.getElementById('go-errors').textContent     = state.errors;
+    document.getElementById('go-streak').textContent     = state.bestStreak;
+    document.getElementById('go-snippets').textContent   = state.endlessSnippetsDone;
+    document.getElementById('go-mode').textContent       =
+        state.selectedMode === 'time_attack' ? '⏱ Time Attack' : '∞ Endless';
+    document.getElementById('go-joke').textContent       =
         JOKES[Math.floor(Math.random() * JOKES.length)];
 
     showPage('gameover');
 
     // Save to backend
-    try {
-        await apiPost(API.game, {
-            snippet_id:       state.currentSnippet.id,
-            mode:             state.selectedMode,
-            wpm:              state.wpm,
-            accuracy:         state.accuracy,
-            error_count:      state.errors,
-            score:            state.score,
-            duration_seconds: duration,
-        });
-    } catch {
-        // Silently fail if server not available
+    if (state.currentSnippet) {
+        try {
+            await apiPost(API.game, {
+                snippet_id:       state.currentSnippet.id,
+                mode:             state.selectedMode,
+                wpm:              state.wpm,
+                accuracy:         state.accuracy,
+                error_count:      state.errors,
+                score:            finalScore,
+                duration_seconds: duration,
+                snippets_done:    state.endlessSnippetsDone,
+            });
+        } catch { /* silent */ }
     }
+}
+
+// ============================================================
+// HUD
+// ============================================================
+function updateHUD() {
+    document.getElementById('hud-score').textContent  = state.endlessBonusScore + state.score;
+    document.getElementById('hud-wpm').textContent    = state.wpm;
+    document.getElementById('hud-acc').textContent    = state.accuracy + '%';
+    document.getElementById('hud-errors').textContent = state.errors;
+}
+
+function updateModeLabel() {
+    const el = document.getElementById('hud-mode-label');
+    if (el) el.textContent =
+        state.selectedMode === 'time_attack' ? '⏱ Time Attack' : '∞ Endless';
+}
+
+function updateEndlessCounter() {
+    const el = document.getElementById('hud-snippets');
+    if (el) {
+        if (state.selectedMode === 'endless') {
+            el.parentElement.style.display = 'block';
+            el.textContent = state.endlessSnippetsDone + 1; // current snippet #
+        } else {
+            el.parentElement.style.display = 'none';
+        }
+    }
+}
+
+// ============================================================
+// Streak badge
+// ============================================================
+function showStreakBadge(n) {
+    const badge = document.getElementById('streak-badge');
+    const emoji = n >= 10 ? '🔥🔥' : n >= 5 ? '🔥' : '✨';
+    badge.textContent = `${emoji} Streak x${n}`;
+    badge.classList.add('visible');
 }
 
 // ============================================================
 // Leaderboard
 // ============================================================
+// Leaderboard active tab tracker
+let lbActiveTab = 'time_attack';
+
 async function showLeaderboard() {
     showPage('leaderboard');
-    const tbody = document.getElementById('lb-body');
-    tbody.innerHTML = '<tr><td colspan="5"><div class="spinner"></div></td></tr>';
+    switchLbTab(lbActiveTab);
+}
+
+async function switchLbTab(mode) {
+    lbActiveTab = mode;
+
+    // Update tab button styles
+    document.querySelectorAll('.lb-tab-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+    });
+
+    // Show/hide correct thead
+    const theadTA = document.getElementById('lb-thead-ta');
+    const theadEL = document.getElementById('lb-thead-el');
+    if (theadTA) theadTA.style.display = mode === 'time_attack' ? '' : 'none';
+    if (theadEL) theadEL.style.display = mode === 'endless'     ? '' : 'none';
+
+    const colspan  = mode === 'endless' ? '5' : '5';
+    const tbody    = document.getElementById('lb-body');
+    tbody.innerHTML = `<tr><td colspan="${colspan}"><div class="spinner"></div></td></tr>`;
 
     try {
-        const data = await apiGet(API.leaderboard);
+        const data = await apiGet(API.leaderboard, { mode });
         if (!data.success || !data.leaderboard.length) {
-            tbody.innerHTML = '<tr><td colspan="5" style="color:var(--gray);text-align:center;padding:20px">Belum ada data.</td></tr>';
+            tbody.innerHTML = `<tr><td colspan="${colspan}" style="color:var(--gray);text-align:center;padding:20px">Belum ada data untuk mode ini.</td></tr>`;
             return;
         }
 
-        tbody.innerHTML = data.leaderboard.map((row, i) => `
-            <tr class="${i < 3 ? 'rank-' + (i + 1) : ''}">
-                <td class="rank-num">${i + 1}</td>
-                <td>${escHtml(row.username)}</td>
-                <td class="lb-score">${row.score}</td>
-                <td>${row.wpm} WPM</td>
-                <td>${parseFloat(row.accuracy).toFixed(1)}%</td>
-            </tr>
-        `).join('');
+        if (mode === 'time_attack') {
+            tbody.innerHTML = data.leaderboard.map((row, i) => `
+                <tr class="${i < 3 ? 'rank-' + (i + 1) : ''}">
+                    <td class="rank-num">${i + 1}</td>
+                    <td>${escHtml(row.username)}</td>
+                    <td class="lb-score">${row.score}</td>
+                    <td>${row.wpm} WPM</td>
+                    <td>${parseFloat(row.accuracy).toFixed(1)}%</td>
+                </tr>
+            `).join('');
+        } else {
+            // Endless: tampilkan score, wpm, snippets_done
+            tbody.innerHTML = data.leaderboard.map((row, i) => `
+                <tr class="${i < 3 ? 'rank-' + (i + 1) : ''}">
+                    <td class="rank-num">${i + 1}</td>
+                    <td>${escHtml(row.username)}</td>
+                    <td class="lb-score">${row.score}</td>
+                    <td>${row.wpm} WPM</td>
+                    <td>${row.snippets_done ?? '-'} snippets</td>
+                </tr>
+            `).join('');
+        }
     } catch {
-        tbody.innerHTML = '<tr><td colspan="5" style="color:var(--gray);text-align:center;padding:20px">Gagal memuat data.</td></tr>';
+        tbody.innerHTML = `<tr><td colspan="${colspan}" style="color:var(--gray);text-align:center;padding:20px">Gagal memuat data.</td></tr>`;
     }
 }
 
@@ -453,15 +676,16 @@ function loadSettings() {
     const saved = localStorage.getItem('cr_settings');
     if (saved) state.settings = { ...state.settings, ...JSON.parse(saved) };
 
-    document.getElementById('set-sfx').checked         = state.settings.sfx;
-    document.getElementById('set-music').checked       = state.settings.music;
-    document.getElementById('set-shake').checked       = state.settings.screenShake;
-    document.getElementById('set-volume').value        = state.settings.volume;
+    const sfxEl   = document.getElementById('set-sfx');
+    const shakeEl = document.getElementById('set-shake');
+    const volEl   = document.getElementById('set-volume');
+    if (sfxEl)   sfxEl.checked   = state.settings.sfx;
+    if (shakeEl) shakeEl.checked = state.settings.screenShake;
+    if (volEl)   volEl.value     = state.settings.volume;
 }
 
 function saveSettings() {
     state.settings.sfx         = document.getElementById('set-sfx').checked;
-    state.settings.music       = document.getElementById('set-music').checked;
     state.settings.screenShake = document.getElementById('set-shake').checked;
     state.settings.volume      = document.getElementById('set-volume').value;
     localStorage.setItem('cr_settings', JSON.stringify(state.settings));
@@ -473,42 +697,60 @@ function saveSettings() {
 // Audio (Web Audio API)
 // ============================================================
 let audioCtx = null;
+
 function getAudioCtx() {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     return audioCtx;
 }
 
-function playBeep(freq = 440, duration = 0.1, vol = 0.15) {
+function playBeep(freq = 440, duration = 0.1) {
     if (!state.settings.sfx) return;
     try {
-        const ctx = getAudioCtx();
-        const osc = ctx.createOscillator();
+        const ctx  = getAudioCtx();
+        const osc  = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.connect(gain);
         gain.connect(ctx.destination);
         osc.frequency.value = freq;
-        osc.type = 'square';
-        gain.gain.value = vol * (state.settings.volume / 100);
+        osc.type            = 'square';
+        gain.gain.value     = 0.12 * (state.settings.volume / 100);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
         osc.start();
         osc.stop(ctx.currentTime + duration);
     } catch {}
 }
 
 // ============================================================
-// Utility
+// Screen shake
 // ============================================================
-function escHtml(str) {
-    return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function triggerShake(el) {
+    el.classList.remove('shake');
+    void el.offsetWidth;
+    el.classList.add('shake');
 }
 
 // ============================================================
-// Init
+// Utility
 // ============================================================
-window.addEventListener('DOMContentLoaded', () => {
-    loadSettings();
-    checkSession();
+function escHtml(str) {
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
 
-    // Enter key triggers login
-    document.getElementById('login-password')
-        ?.addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
-});
+// Lives display — appended
+function updateLivesDisplay() {
+    const el = document.getElementById('hud-lives');
+    if (!el) return;
+    if (state.selectedMode === 'endless') {
+        el.parentElement.style.display = 'block';
+        let hearts = '';
+        for (let i = 0; i < state.ENDLESS_MAX_LIVES; i++) {
+            hearts += i < state.endlessLives ? '❤️' : '🖤';
+        }
+        el.textContent = hearts;
+    } else {
+        el.parentElement.style.display = 'none';
+    }
+}

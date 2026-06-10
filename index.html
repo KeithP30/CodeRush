@@ -95,7 +95,7 @@
 <div id="page-language" class="page">
     <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; padding:40px 20px;">
         <h1 style="font-size:2.5rem; margin-bottom:4px;">Choose Your</h1>
-        <h1 style="font-size:2.5rem; color:var(--red);">Language</h1>
+        <h1 style="font-size:2.5rem; color:var(--red); margin-bottom:28px;">Language</h1>
 
         <div class="lang-grid">
             <button class="lang-btn" data-lang="cpp"    onclick="selectLang('cpp')">C++</button>
@@ -104,13 +104,24 @@
             <button class="lang-btn" data-lang="html"   onclick="selectLang('html')">HTML</button>
         </div>
 
-        <p style="color:var(--gray); font-size:0.85rem; margin-top:24px; text-transform:uppercase; letter-spacing:1px;">Mode Permainan</p>
-        <div class="mode-select">
-            <button class="mode-btn" data-mode="normal"      onclick="selectMode('normal')">Normal</button>
-            <button class="mode-btn" data-mode="time_attack" onclick="selectMode('time_attack')">⏱ 60s</button>
+        <p style="color:var(--gray); font-size:0.85rem; margin-top:28px; text-transform:uppercase; letter-spacing:1px;">Mode Permainan</p>
+        <div class="mode-select" style="max-width:360px; width:100%;">
+            <button class="mode-btn" data-mode="time_attack" onclick="selectMode('time_attack')">⏱ Time Attack</button>
+            <button class="mode-btn" data-mode="endless"     onclick="selectMode('endless')">∞ Endless</button>
         </div>
 
-        <div style="display:flex; gap:12px; margin-top:28px; max-width:360px; width:100%;">
+        <!-- Mode description -->
+        <p id="mode-desc" style="
+            color: var(--gray);
+            font-size: 0.85rem;
+            margin-top: 12px;
+            text-align: center;
+            max-width: 320px;
+            min-height: 36px;
+            line-height: 1.5;
+        "></p>
+
+        <div style="display:flex; gap:12px; margin-top:20px; max-width:360px; width:100%;">
             <button class="btn btn-outline btn-sm" onclick="showMenu()" style="flex:1">← Kembali</button>
             <button class="btn btn-red" onclick="startGame()" style="flex:2">MULAI!</button>
         </div>
@@ -121,6 +132,11 @@
      PAGE: GAME
      ============================================================ -->
 <div id="page-game" class="page">
+
+    <!-- Mode label -->
+    <div style="text-align:center; padding: 8px 0 4px; font-family:var(--font-heading); font-size:1rem; color:var(--gray); letter-spacing:2px;">
+        <span id="hud-mode-label"></span>
+    </div>
 
     <!-- HUD -->
     <div class="game-hud">
@@ -143,11 +159,19 @@
             <div class="val" id="hud-errors">0</div>
             <div class="lbl">Error</div>
         </div>
+        <div class="hud-stat" id="snippets-counter">
+            <div class="val" id="hud-snippets">1</div>
+            <div class="lbl">Snippet</div>
+        </div>
+        <div class="hud-stat" id="lives-counter">
+            <div style="font-size:1.1rem; line-height:1.4;" id="hud-lives">❤️❤️❤️❤️❤️</div>
+            <div class="lbl">Nyawa</div>
+        </div>
     </div>
 
     <!-- Streak badge -->
-    <div style="margin-bottom:8px;">
-        <span class="streak-badge" id="streak-badge">🔥 Streak 0</span>
+    <div style="margin-bottom:8px; min-height:28px;">
+        <span class="streak-badge" id="streak-badge"></span>
     </div>
 
     <!-- Code display area -->
@@ -162,11 +186,12 @@
         autocorrect="off"
         autocapitalize="off"
         spellcheck="false"
+        rows="3"
     ></textarea>
 
     <!-- Controls -->
     <div style="display:flex; gap:10px;">
-        <button class="btn btn-outline btn-sm" onclick="showMenu()" style="max-width:140px;">✕ Keluar</button>
+        <button class="btn btn-outline btn-sm" onclick="endGame('quit'); showMenu();" style="max-width:140px;">✕ Keluar</button>
         <button class="btn btn-outline btn-sm" onclick="startGame()" style="max-width:140px;">↺ Ulang</button>
     </div>
 </div>
@@ -176,8 +201,9 @@
      ============================================================ -->
 <div id="page-gameover" class="page">
     <div class="gameover-box">
+        <div id="go-mode" style="font-family:var(--font-heading); font-size:1rem; color:var(--gray); letter-spacing:2px; margin-bottom:6px;"></div>
         <h1>GAME OVER</h1>
-        <div class="score-big">Total Score: <span id="go-score">0</span></div>
+        <div class="score-big">Score: <span id="go-score">0</span></div>
 
         <div class="stats-grid">
             <div class="stat-cell">
@@ -194,15 +220,20 @@
             </div>
             <div class="stat-cell">
                 <div class="num" id="go-streak">0</div>
-                <div class="lbl">Streak</div>
+                <div class="lbl">Best Streak</div>
+            </div>
+            <div class="stat-cell" style="grid-column: span 2;">
+                <div class="num" id="go-snippets">0</div>
+                <div class="lbl">Snippet Selesai</div>
             </div>
         </div>
 
-        <div class="programmer-joke" id="go-joke">// loading joke...</div>
+        <div class="programmer-joke" id="go-joke"></div>
 
         <div class="gameover-actions">
             <button class="btn btn-red"     onclick="startGame()">↺ PLAY AGAIN</button>
-            <button class="btn btn-outline" onclick="showMenu()">⌂ BACK TO MENU</button>
+            <button class="btn btn-outline" onclick="showLanguagePage()">⚙ Ganti Mode</button>
+            <button class="btn btn-outline" onclick="showMenu()">⌂ Menu Utama</button>
         </div>
     </div>
 </div>
@@ -213,8 +244,24 @@
 <div id="page-leaderboard" class="page">
     <div style="display:flex; flex-direction:column; align-items:center; padding:40px 20px; width:100%;">
         <h1>Leaderboard</h1>
+
+        <!-- Tab buttons -->
+        <div style="display:flex; gap:10px; margin:20px 0; max-width:520px; width:100%;">
+            <button class="btn lb-tab-btn active" data-mode="time_attack"
+                onclick="switchLbTab('time_attack')"
+                style="flex:1; padding:10px; font-size:1rem;">
+                ⏱ Time Attack
+            </button>
+            <button class="btn lb-tab-btn" data-mode="endless"
+                onclick="switchLbTab('endless')"
+                style="flex:1; padding:10px; font-size:1rem;">
+                ∞ Endless
+            </button>
+        </div>
+
         <table class="lb-table">
-            <thead>
+            <!-- Time Attack header -->
+            <thead id="lb-thead-ta">
                 <tr>
                     <th>#</th>
                     <th>Player</th>
@@ -223,10 +270,21 @@
                     <th>Accuracy</th>
                 </tr>
             </thead>
+            <!-- Endless header -->
+            <thead id="lb-thead-el" style="display:none;">
+                <tr>
+                    <th>#</th>
+                    <th>Player</th>
+                    <th>Score</th>
+                    <th>WPM</th>
+                    <th>Snippets</th>
+                </tr>
+            </thead>
             <tbody id="lb-body">
                 <tr><td colspan="5"><div class="spinner"></div></td></tr>
             </tbody>
         </table>
+
         <div class="lb-back">
             <button class="btn btn-outline" onclick="showMenu()">← Kembali</button>
         </div>
@@ -313,6 +371,6 @@
 <!-- ============================================================
      Scripts
      ============================================================ -->
-<script src="js/app.js"></script>
+<script src="js/app.js?v=2"></script>
 </body>
 </html>

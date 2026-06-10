@@ -643,3 +643,21 @@ input[type=range] {
     .code-display { font-size: 0.85rem; padding: 14px; }
     .hud-stat .val { font-size: 1.4rem; }
 }
+
+/* ============================================================
+   Leaderboard Tabs
+   ============================================================ */
+.lb-tab-btn {
+    background: var(--bg-card);
+    border: 2px solid var(--gray-light);
+    color: var(--gray);
+    font-size: 1rem;
+    padding: 10px;
+    cursor: pointer;
+    transition: var(--transition);
+}
+.lb-tab-btn:hover { border-color: var(--red); color: var(--red); }
+.lb-tab-btn.active { border-color: var(--red); color: var(--white); background: var(--red); }
+
+/* Lives display */
+#lives-counter { min-width: 100px; }

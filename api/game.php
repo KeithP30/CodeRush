@@ -14,13 +14,14 @@ $user = requireAuth();
 
 $data = json_decode(file_get_contents('php://input'), true);
 
-$snippet_id      = intval($data['snippet_id']      ?? 0);
-$mode            = $data['mode']                   ?? 'normal';
-$wpm             = intval($data['wpm']             ?? 0);
-$accuracy        = floatval($data['accuracy']      ?? 0);
-$error_count     = intval($data['error_count']     ?? 0);
-$score           = intval($data['score']           ?? 0);
+$snippet_id       = intval($data['snippet_id']       ?? 0);
+$mode             = $data['mode']                    ?? 'normal';
+$wpm              = intval($data['wpm']              ?? 0);
+$accuracy         = floatval($data['accuracy']       ?? 0);
+$error_count      = intval($data['error_count']      ?? 0);
+$score            = intval($data['score']            ?? 0);
 $duration_seconds = intval($data['duration_seconds'] ?? 0);
+$snippets_done    = intval($data['snippets_done']    ?? 0);
 
 if (!$snippet_id) {
     jsonResponse(false, 'snippet_id tidak valid.');
@@ -39,12 +40,25 @@ $stmt->execute([
     $wpm, $accuracy, $error_count, $score, $duration_seconds
 ]);
 
-// ---- 2. Update Leaderboard (simpan setiap sesi) ----
-$stmt = $db->prepare(
-    'INSERT INTO leaderboard (user_id, score, wpm, accuracy, mode)
-     VALUES (?, ?, ?, ?, ?)'
-);
-$stmt->execute([$user['user_id'], $score, $wpm, $accuracy, $mode]);
+// ---- 2. Update Leaderboard (1 baris per user PER MODE, hanya replace jika score lebih tinggi) ----
+$stmt = $db->prepare('SELECT id, score FROM leaderboard WHERE user_id = ? AND mode = ?');
+$stmt->execute([$user['user_id'], $mode]);
+$existing = $stmt->fetch();
+
+if (!$existing) {
+    $stmt = $db->prepare(
+        'INSERT INTO leaderboard (user_id, score, wpm, accuracy, mode, snippets_done)
+         VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    $stmt->execute([$user['user_id'], $score, $wpm, $accuracy, $mode, $snippets_done]);
+} elseif ($score > $existing['score']) {
+    $stmt = $db->prepare(
+        'UPDATE leaderboard
+         SET score = ?, wpm = ?, accuracy = ?, snippets_done = ?, achieved_at = NOW()
+         WHERE id = ?'
+    );
+    $stmt->execute([$score, $wpm, $accuracy, $snippets_done, $existing['id']]);
+}
 
 // ---- 3. Update User Stats ----
 $stmt = $db->prepare('SELECT * FROM user_stats WHERE user_id = ?');

@@ -4,8 +4,8 @@
 // ============================================================
 
 define('DB_HOST', 'localhost');
-define('DB_USER', 'Admin1234');       // Ganti dengan username MySQL Anda
-define('DB_PASS', '123456');           // Ganti dengan password MySQL Anda
+define('DB_USER', 'Admin1234');       
+define('DB_PASS', '123456');          
 define('DB_NAME', 'coderush');
 
 function getDB(): PDO {
@@ -39,7 +39,9 @@ function jsonResponse(bool $success, string $message, array $data = []): void {
 // Helper: Validasi session login
 // ============================================================
 function requireAuth(): array {
-    session_start();
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
     if (empty($_SESSION['user_id'])) {
         jsonResponse(false, 'Unauthorized. Please login first.', ['redirect' => true]);
     }

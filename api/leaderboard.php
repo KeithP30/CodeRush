@@ -1,37 +1,45 @@
 <?php
 // ============================================================
-// api/leaderboard.php - Top 10 Leaderboard
+// api/leaderboard.php - Leaderboard terpisah per mode
 // ============================================================
 
-session_start();
+error_reporting(0);
+ini_set('display_errors', 0);
+
 header('Content-Type: application/json');
 header('Access-Control-Allow-Origin: *');
 
 require_once '../config/db.php';
 requireAuth();
 
-$mode = $_GET['mode'] ?? null;
+$mode = $_GET['mode'] ?? 'time_attack';
 $db   = getDB();
 
-if ($mode) {
-    $stmt = $db->prepare(
-        'SELECT u.username, l.score, l.wpm, l.accuracy, l.mode, l.achieved_at
-         FROM leaderboard l
-         JOIN users u ON u.id = l.user_id
-         WHERE l.mode = ?
-         ORDER BY l.score DESC
-         LIMIT 10'
-    );
-    $stmt->execute([$mode]);
-} else {
-    $stmt = $db->query(
-        'SELECT u.username, l.score, l.wpm, l.accuracy, l.mode, l.achieved_at
-         FROM leaderboard l
-         JOIN users u ON u.id = l.user_id
-         ORDER BY l.score DESC
-         LIMIT 10'
-    );
-}
+try {
+    if ($mode === 'endless') {
+        $stmt = $db->prepare(
+            'SELECT u.username, l.score, l.wpm, l.accuracy, l.snippets_done, l.achieved_at
+             FROM leaderboard l
+             JOIN users u ON u.id = l.user_id
+             WHERE l.mode = ?
+             ORDER BY l.score DESC
+             LIMIT 10'
+        );
+    } else {
+        $stmt = $db->prepare(
+            'SELECT u.username, l.score, l.wpm, l.accuracy, l.achieved_at
+             FROM leaderboard l
+             JOIN users u ON u.id = l.user_id
+             WHERE l.mode = ?
+             ORDER BY l.score DESC
+             LIMIT 10'
+        );
+    }
 
-$rows = $stmt->fetchAll();
-jsonResponse(true, 'OK', ['leaderboard' => $rows]);
+    $stmt->execute([$mode]);
+    $rows = $stmt->fetchAll();
+    jsonResponse(true, 'OK', ['leaderboard' => $rows]);
+
+} catch (PDOException $e) {
+    jsonResponse(false, 'Query error: ' . $e->getMessage());
+}
