@@ -11,6 +11,9 @@ const API = {
     stats:       'api/stats.php',
 };
 
+// Ganti nama file di sini kalau nama lagu kamu berbeda
+const BGM_SRC = 'audio/bgm.mp3';
+
 // ============================================================
 // State
 // ============================================================
@@ -26,8 +29,10 @@ const state = {
     timerInterval:   null,
 
     // Time Attack
-    TIME_ATTACK_SECS: 60,
-    timeLeft:         60,
+    TIME_ATTACK_SECS:          60,
+    TIME_ATTACK_BONUS_SECS:    5,   // waktu tambahan tiap snippet selesai
+    TIME_ATTACK_STREAK_BONUS_SECS: 2,   // waktu tambahan tiap streak naik (per 10 char benar berturut-turut)
+    timeLeft:                  60,
 
     // Stats (current session)
     wpm:          0,
@@ -36,6 +41,7 @@ const state = {
     totalErrors:  0,       // total typo kumulatif (tidak pernah berkurang)
     score:        0,
     streak:       0,        // current streak (resets on error)
+    streakResetAt: 0,       // posisi correctNow saat streak terakhir direset (karena typo)
     bestStreak:   0,
     totalTyped:   0,
     correctTyped: 0,
@@ -269,6 +275,7 @@ function initRound(codeText) {
     state.totalErrors  = 0;
     state.score        = 0;
     state.streak       = 0;
+    state.streakResetAt = 0;   // titik correctNow terakhir kali streak direset karena typo
     state.totalTyped   = 0;
     state.correctTyped = 0;
     state.gameActive   = true;
@@ -364,7 +371,14 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('login-password')
         ?.addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 
+    // Live volume preview while dragging the slider
+    document.getElementById('set-volume')?.addEventListener('input', e => {
+        state.settings.volume = e.target.value;
+        updateBgmVolume();
+    });
+
     loadSettings();
+    initBgm();
     checkSession();
 });
 
@@ -443,28 +457,52 @@ function handleTyping() {
 
     updateHUD();
 
-    // --- Streak: reset jika ada typo baru, naik setiap 10 char benar berturut-turut ---
-    if (errorsNow > 0 && errorsNow >= state.errors) {
-        // Ada error aktif — reset streak
+    // --- Streak: reset total jika ada typo baru, naik setiap 10 char benar berturut-turut ---
+    // Titik reset (streakResetAt) dicatat saat typo terjadi, supaya begitu typo
+    // dikoreksi (backspace), hitungan streak benar-benar mulai dari 0 lagi —
+    // bukan melanjutkan dari total correctNow sebelumnya.
+    if (errorsNow > 0) {
+        // Ada error aktif — reset streak total dari titik ini
         if (state.streak > 0) {
             state.streak = 0;
             document.getElementById('streak-badge').classList.remove('visible');
         }
+        state.streakResetAt = correctNow;
         if (state.settings.screenShake) triggerShake(input);
-    } else if (errorsNow === 0) {
+    } else {
         // Semua karakter yang diketik benar saat ini
-        const newStreak = Math.floor(correctNow / 10);
+        const runLength = Math.max(0, correctNow - state.streakResetAt);
+        const newStreak = Math.floor(runLength / 10);
         if (newStreak > state.streak) {
             state.streak = newStreak;
             if (newStreak > state.bestStreak) state.bestStreak = newStreak;
             showStreakBadge(newStreak);
             if (state.settings.sfx) playBeep(660, 0.08);
+            addTimeBonus(state.TIME_ATTACK_STREAK_BONUS_SECS);
         }
     }
 
     // --- Completion check: semua karakter diketik dan semuanya benar ---
     if (typed.length >= code.length && errorsNow === 0) {
         onSnippetComplete();
+    }
+}
+
+// ============================================================
+// Time Attack — tambah waktu (dipakai saat streak naik & snippet selesai)
+// ============================================================
+function addTimeBonus(seconds) {
+    if (state.selectedMode !== 'time_attack' || !state.gameActive || !seconds) return;
+
+    state.timeLeft += seconds;
+    const timerEl = document.getElementById('hud-timer');
+    if (timerEl) timerEl.textContent = state.timeLeft;
+
+    const timerBox = document.querySelector('.timer-circle');
+    if (timerBox) {
+        timerBox.classList.remove('bonus');
+        void timerBox.offsetWidth; // restart animasi
+        timerBox.classList.add('bonus');
     }
 }
 
@@ -499,8 +537,10 @@ function onSnippetComplete() {
         }
         setTimeout(() => loadAndInitSnippet(), 1200);
     } else {
-        // Time attack — lanjut snippet berikutnya selama timer masih jalan
-        showToast(`✅ +${state.score} pts! Snippet berikutnya...`, 'success');
+        // Time attack — tambah waktu setiap snippet selesai, lalu lanjut snippet berikutnya
+        addTimeBonus(state.TIME_ATTACK_BONUS_SECS);
+
+        showToast(`✅ +${state.score} pts! +${state.TIME_ATTACK_BONUS_SECS}s waktu. Snippet berikutnya...`, 'success');
         setTimeout(() => {
             if (state.timeLeft > 0) loadAndInitSnippet();
         }, 800);
@@ -677,20 +717,63 @@ function loadSettings() {
     if (saved) state.settings = { ...state.settings, ...JSON.parse(saved) };
 
     const sfxEl   = document.getElementById('set-sfx');
+    const musicEl = document.getElementById('set-music');
     const shakeEl = document.getElementById('set-shake');
     const volEl   = document.getElementById('set-volume');
     if (sfxEl)   sfxEl.checked   = state.settings.sfx;
+    if (musicEl) musicEl.checked = state.settings.music;
     if (shakeEl) shakeEl.checked = state.settings.screenShake;
     if (volEl)   volEl.value     = state.settings.volume;
 }
 
 function saveSettings() {
     state.settings.sfx         = document.getElementById('set-sfx').checked;
+    state.settings.music       = document.getElementById('set-music').checked;
     state.settings.screenShake = document.getElementById('set-shake').checked;
     state.settings.volume      = document.getElementById('set-volume').value;
     localStorage.setItem('cr_settings', JSON.stringify(state.settings));
+    updateBgmVolume();
+    if (state.settings.music) playBgm(); else pauseBgm();
     showToast('Pengaturan disimpan!', 'success');
     showMenu();
+}
+
+// ============================================================
+// Background Music (BGM)
+// ============================================================
+let bgm = null;
+
+function initBgm() {
+    bgm = new Audio(BGM_SRC);
+    bgm.loop = true;
+    updateBgmVolume();
+
+    // Browser akan memblokir autoplay sebelum ada interaksi user,
+    // jadi kita coba play begitu user pertama kali klik/keydown.
+    const tryStart = () => {
+        if (state.settings.music) playBgm();
+        document.removeEventListener('pointerdown', tryStart);
+        document.removeEventListener('keydown', tryStart);
+    };
+    document.addEventListener('pointerdown', tryStart);
+    document.addEventListener('keydown', tryStart);
+}
+
+function playBgm() {
+    if (!bgm) return;
+    updateBgmVolume();
+    bgm.play().catch(() => {}); // diamkan kalau masih diblokir browser
+}
+
+function pauseBgm() {
+    if (!bgm) return;
+    bgm.pause();
+}
+
+function updateBgmVolume() {
+    if (!bgm) return;
+    bgm.volume = Math.min(1, Math.max(0, state.settings.volume / 100)) * 0.5;
+    // dikali 0.5 supaya musik tidak menutupi SFX/beep; sesuaikan kalau perlu
 }
 
 // ============================================================
